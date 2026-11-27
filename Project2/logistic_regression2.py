@@ -1,6 +1,8 @@
 import argparse
-from torcheval.metrics.functional import multiclass_f1_score
+from pathlib import Path
+
 import lightning as L
+import pandas as pd
 import torch
 import torch.nn.functional as F
 import wandb
@@ -11,6 +13,7 @@ from lightning.pytorch.callbacks import EarlyStopping, LearningRateMonitor
 from lightning.pytorch.loggers import WandbLogger
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence
+from torcheval.metrics.functional import multiclass_f1_score
 
 
 class EmotionClassifier(L.LightningModule):
@@ -78,7 +81,7 @@ class EmotionClassifier(L.LightningModule):
         return self.fc(h)  # logits
 
     def _step(self, batch, stage):
-        ids, y = batch  # y: one-hot float (batch, n_classes)
+        ids, y = batch[:2]  # y: one-hot float (batch, n_classes)
         logits = self(ids)
         loss = F.cross_entropy(logits, y)  # accepts probability targets
         acc = (logits.argmax(1) == y.argmax(1)).float().mean()
@@ -169,6 +172,38 @@ def create_embedder(name):
     raise ValueError(f"Unknown embedding model: {name}")
 
 
+def save_test_predictions(model, test_loader, emotions, output_path):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    model.eval()
+
+    input_text = []
+    predicted_indices = []
+    true_indices = []
+    with torch.no_grad():
+        for ids, labels, texts in test_loader:
+            ids = ids.to(device)
+            logits = model(ids)
+            input_text.extend(texts)
+            predicted_indices.extend(logits.argmax(dim=1).cpu().tolist())
+            true_indices.extend(labels.argmax(dim=1).cpu().tolist())
+
+    if not (len(input_text) == len(predicted_indices) == len(true_indices)):
+        raise RuntimeError("Test text and label/prediction counts do not match")
+
+    predictions = pd.DataFrame(
+        {
+            "input_text": input_text,
+            "class_prediction": [emotions[index] for index in predicted_indices],
+            "true_label": [emotions[index] for index in true_indices],
+        }
+    )
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    predictions.to_csv(output_path, index=False)
+    print(f"Saved {len(predictions)} test predictions to {output_path.resolve()}")
+
+
 def start_wandb_sweep(embedding="glove", pooling=None, lr=1e-3, max_epochs=30):
     dataset, emotions = my_load_dataset()
     train_loader, val_loader, test_loader, weights = CreateDataLoaders(
@@ -180,9 +215,7 @@ def start_wandb_sweep(embedding="glove", pooling=None, lr=1e-3, max_epochs=30):
     n_classes = len(emotions)
 
     # --- sweep over the initial learning rate ---
-    pooling_parameters = {
-        "values": ["lstm"] if pooling is None else [pooling]
-    }
+    pooling_parameters = {"values": ["lstm"] if pooling is None else [pooling]}
     sweep_config = {
         "method": "bayes",
         "metric": {"name": "val_loss", "goal": "minimize"},
@@ -191,7 +224,11 @@ def start_wandb_sweep(embedding="glove", pooling=None, lr=1e-3, max_epochs=30):
             "pooling": pooling_parameters,
             "dropout": {"distribution": "uniform", "min": 0.0, "max": 0.5},
             "init_std": {"distribution": "uniform", "min": 0.01, "max": 0.1},
-            "weight_decay": {"distribution": "log_uniform_values", "min": 1e-6, "max": 1e-2},
+            "weight_decay": {
+                "distribution": "log_uniform_values",
+                "min": 1e-6,
+                "max": 1e-2,
+            },
             "lstm_hidden": {"distribution": "int_uniform", "min": 64, "max": 128},
         },
     }
@@ -209,10 +246,10 @@ def start_wandb_sweep(embedding="glove", pooling=None, lr=1e-3, max_epochs=30):
                 lr=cfg.lr,
                 pooling=cfg.pooling,
                 max_epochs=max_epochs,
-                weight_decay = cfg.weight_decay,
-                lstm_hidden = cfg.lstm_hidden,
-                dropout = cfg.dropout,
-                init_std = cfg.init_std
+                weight_decay=cfg.weight_decay,
+                lstm_hidden=cfg.lstm_hidden,
+                dropout=cfg.dropout,
+                init_std=cfg.init_std,
             )
             trainer.test(model, test_loader)
 
@@ -220,7 +257,16 @@ def start_wandb_sweep(embedding="glove", pooling=None, lr=1e-3, max_epochs=30):
     wandb.agent(sweep_id, function=sweep_run, count=20)
 
 
-def start_single_run(embedding="glove", pooling="mean", lr=1e-3, max_epochs=30):
+def start_single_run(
+    embedding="glove",
+    pooling="mean",
+    lr=1e-3,
+    max_epochs=30,
+    weight_decay=0.0,
+    lstm_hidden=128,
+    dropout=0.1,
+    init_std=0.1,
+):
     dataset, emotions = my_load_dataset()
     train_loader, val_loader, test_loader, weights = CreateDataLoaders(
         dataset,
@@ -243,8 +289,18 @@ def start_single_run(embedding="glove", pooling="mean", lr=1e-3, max_epochs=30):
         lr=lr,
         pooling=pooling,
         max_epochs=max_epochs,
+        weight_decay=weight_decay,
+        lstm_hidden=lstm_hidden,
+        dropout=dropout,
+        init_std=init_std,
     )
     trainer.test(model, test_loader)
+    save_test_predictions(
+        model,
+        test_loader,
+        emotions,
+        output_path=f"test_predictions_{embedding}_{pooling}.csv",
+    )
     wandb.finish()
 
 
@@ -257,6 +313,10 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=["single", "sweep"], default="single")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--weight_decay", type=float, default=0.0)
+    parser.add_argument("--lstm_hidden", type=int, default=128)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--init_std", type=float, default=0.1)
     args = parser.parse_args()
 
     if args.mode == "sweep":
@@ -272,4 +332,8 @@ if __name__ == "__main__":
             pooling="mean" if args.pooling == "all" else args.pooling,
             lr=args.lr,
             max_epochs=args.epochs,
+            weight_decay=args.weight_decay,
+            lstm_hidden=args.lstm_hidden,
+            dropout=args.dropout,
+            init_std=args.init_std,
         )
