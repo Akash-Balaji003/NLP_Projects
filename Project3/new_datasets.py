@@ -20,7 +20,7 @@ def new_dataset():
     print(og_counts)
 
     print(df.groupby("label").size())
-    df.to_csv("new_dataset.py")
+    df.to_csv("new_dataset.csv", index=False)
 
 
 def paraphrase_dataset():
