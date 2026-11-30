@@ -50,7 +50,7 @@ async def main(args, sys_prompt):
         texts = chunk["text"].tolist()
 
         try:
-            chunk_predictions = await classify_batch(texts, sys_prompt, semaphore)
+            chunk_predictions = await classify_batch(sys_prompt, texts, semaphore)
 
         except Exception as e:
             print(f"Error processing chunk starting at {start}: {e}")
