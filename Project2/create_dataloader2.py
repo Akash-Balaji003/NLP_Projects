@@ -204,3 +204,10 @@ if __name__ == "__main__":
             X, y = batch
             print(f"X shape: {X.shape}, y shape: {y.shape}")
             break
+    # save the dataloaders and weights to disk for later use
+    torch.save({
+        "train_loader": train_loader,
+        "val_loader": val_loader,
+        "test_loader": test_loader,
+        "weights": weights,
+    }, "dataloaders_and_weights.pt")
