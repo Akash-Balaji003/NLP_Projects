@@ -19,6 +19,7 @@ logs/
 # Ignore models folder
 models/
 result_plots/
+Project3/prompting_plots
 *.pdf
 
 
