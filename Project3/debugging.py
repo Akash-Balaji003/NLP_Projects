@@ -55,7 +55,24 @@ class LoraLM(L.LightningModule):
 
 
     def inference(self, text: str):
+        self.model.eval()
         out = self.model.generate(text)
         return out
 
-
+if __name__ == "__main__":
+    my_lora = LoraLM(
+        model_name="Qwen/Qwen3.8-27B",
+        lora_r=8,
+        lora_alpha=16, 
+        lora_dropout=0.05, 
+        learning_rate=2e-4, 
+        weight_decay=0.0, 
+        warmup_ratio=0.06, 
+        torch_dtype="bfloat16", 
+        gradient_checkpointing=True
+        )
+    # Example inference
+    my_lora.to("cuda")
+    input_text = "Hello, how are you?"
+    out = my_lora.inference(input_text)
+    print(out)
