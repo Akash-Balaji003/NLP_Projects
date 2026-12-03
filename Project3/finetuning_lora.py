@@ -31,7 +31,7 @@ from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
 from peft import LoraConfig, TaskType, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer, get_linear_schedule_with_warmup
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, TensorDataset, Dataset
 
 # --------------------------------------------------------------------------- #
 # LightningModule
@@ -43,7 +43,6 @@ class LoraLM(L.LightningModule):
         lora_r: int = 8,
         lora_alpha: int = 16,
         lora_dropout: float = 0.05,
-        target_modules: list[str] | None = None,
         learning_rate: float = 2e-4,
         weight_decay: float = 0.0,
         warmup_ratio: float = 0.06,
@@ -69,8 +68,9 @@ class LoraLM(L.LightningModule):
             r=lora_r,
             lora_alpha=lora_alpha,  # scaling = alpha / r
             lora_dropout=lora_dropout,
-            target_modules=target_modules,
             bias="none",
+            # add target_modules=["q_proj", "v_proj"]  # uncomment to override PEFT defaults
+            target_modules=["q_proj", "v_proj"]  # uncomment to override PEFT defaults
         )
         self.model = get_peft_model(base_model, lora_config)
         self.model.print_trainable_parameters()
@@ -136,14 +136,11 @@ def parse_args():
     p = argparse.ArgumentParser()
     # data / model
     p.add_argument("--model_name", required=True, help="Hugging Face model id or local path")
-    p.add_argument("--train_loader", required=True, help="Path to saved train DataLoader (.pt)")
-    p.add_argument("--val_loader", default=None, help="Path to saved val DataLoader (.pt)")
     p.add_argument("--output_dir", default="outputs")
     # LoRA
     p.add_argument("--lora_r", type=int, default=8)
     p.add_argument("--lora_alpha", type=int, default=16)
     p.add_argument("--lora_dropout", type=float, default=0.05)
-    p.add_argument("--target_modules", nargs="*", default=None, help='e.g. q_proj v_proj')
     # training
     p.add_argument("--lr", type=float, default=2e-4)
     p.add_argument("--weight_decay", type=float, default=0.0)
@@ -169,22 +166,15 @@ def main():
     args = parse_args()
     L.seed_everything(args.seed, workers=True)
 
-    # Saved DataLoaders (full pickled objects -> weights_only=False; trusted files only)
-    path_to_train_loader = os.path.join(os.getcwd(), "..", "data")
-    path_to_val_loader = os.path.join(os.getcwd(), "..", "data", args.val_loader)
-
-    # load saved train loader .tsv file
-    train_loader, val_loader, test_loader = LoraLM.create_dataloaders(path_to_train_loader, batch_size=8) if args.train_loader is not None else None
+    path_to_loader = os.path.join("goemotions_glove_ids.pt")
+    train_loader, val_loader, test_loader, _ = create_dataloaders(path_to_loader)
 
     
-    
-    return 
     model = LoraLM(
         model_name=args.model_name,
         lora_r=args.lora_r,
         lora_alpha=args.lora_alpha,
         lora_dropout=args.lora_dropout,
-        target_modules=args.target_modules,
         learning_rate=args.lr,
         weight_decay=args.weight_decay,
         warmup_ratio=args.warmup_ratio,
@@ -238,9 +228,69 @@ def main():
 
     wandb.finish()
 
+class DictDataset(Dataset):
+    """Returns dict samples so batches have the keys the LoRA script expects."""
+
+    def __init__(self, ids, labels, texts=None, pad_token_id=None, mask_pad_in_labels=True):
+        self.ids = ids
+        self.labels = labels
+        self.texts = texts
+        self.pad_token_id = pad_token_id
+        self.mask_pad_in_labels = mask_pad_in_labels
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __getitem__(self, index):
+        input_ids = torch.as_tensor(self.ids[index]).long()
+        labels = torch.as_tensor(self.labels[index]).long()
+
+        if self.pad_token_id is not None:
+            attention_mask = (input_ids != self.pad_token_id).long()
+        else:
+            attention_mask = torch.ones_like(input_ids)
+
+        if self.mask_pad_in_labels:
+            labels = labels.clone()
+            labels[attention_mask == 0] = -100  # ignored by the loss
+
+        item = {"input_ids": input_ids, "attention_mask": attention_mask, "labels": labels}
+        if self.texts is not None:
+            item["texts"] = self.texts[index]  # collated into a list of strings
+        return item
+
+
+def create_dataloaders(
+    path_to_loader: str,
+    batch_size: int = 8,
+    num_workers: int = 0,
+    pad_token_id: int | None = None,  # pass tokenizer.pad_token_id
+):
+    """Returns train, val, test loaders and the embedding weights (unused for LoRA)."""
+    cache = torch.load(path_to_loader, map_location="cpu")
+
+    def make(name, shuffle):
+        split = cache["splits"][name]
+        X, y = split[:2]
+        texts = split[2] if name == "test" else None
+        return DataLoader(
+            DictDataset(X, y, texts, pad_token_id=pad_token_id),
+            batch_size=batch_size,
+            shuffle=shuffle,
+            num_workers=num_workers,
+        )
+
+    return (
+        make("train", True),
+        make("val", False),
+        make("test", False),
+        cache["weights"],
+    )
 
 if __name__ == "__main__":
     main()
+
+
 
 
 # --------------------------------------------------------------------------- #
