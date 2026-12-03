@@ -34,7 +34,7 @@ async def main(args, sys_prompt):
     prompts = pd.read_csv(args.data_file)
 
     # Validate required columns
-    required_columns = {"text", "label"}
+    required_columns = {args.text_column, "label"}
     if not required_columns.issubset(prompts.columns):
         raise ValueError(f"Input CSV must contain columns: {required_columns}")
 
@@ -47,7 +47,7 @@ async def main(args, sys_prompt):
     for start in range(0, len(prompts), args.chunk_size):
         chunk = prompts.iloc[start : start + args.chunk_size]
 
-        texts = chunk["text"].tolist()
+        texts = chunk[args.text_column].tolist()
 
         try:
             chunk_predictions = await classify_batch(sys_prompt, texts, semaphore)
@@ -61,7 +61,7 @@ async def main(args, sys_prompt):
         # Save intermediate results after every chunk
         output = pd.DataFrame(
             {
-                "text": prompts["text"].iloc[: len(predictions)],
+                "text": prompts[args.text_column].iloc[: len(predictions)],
                 "label": prompts["label"].iloc[: len(predictions)],
                 "prediction": predictions,
             }
@@ -86,6 +86,8 @@ if __name__ == "__main__":
         choices=["test_set.csv", "new_dataset.csv", "test_set_paraphrased.csv"],
         default="test_set.csv",
     )
+    # column name in the CSV that contains the text to classify
+    parser.add_argument("--text_column", default="text")
     # File to save the output predictions
     parser.add_argument("--output_file", default="output.csv")
     # Maximum number of concurrent requests to the API

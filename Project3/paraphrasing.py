@@ -28,7 +28,7 @@ def parse_response(content, expected_count):
     return paraphrases
 
 
-async def paraphrase_batch(client, model, texts, batch_number):
+async def paraphrase_batch(client, model, texts, batch_number, system_prompt):
     numbered_texts = "\n".join(
         f"{i + 1}. {json.dumps(text, ensure_ascii=False)}"
         for i, text in enumerate(texts)
@@ -39,12 +39,7 @@ async def paraphrase_batch(client, model, texts, batch_number):
         messages=[
             {
                 "role": "system",
-                "content": (
-                    "Paraphrase each input text. Preserve its original meaning and emotional tone "
-                    "(including sentiment and intensity). Return only a JSON object with a "
-                    '"paraphrases" key containing an array of strings in the same order. '
-                    "Do not add explanations."
-                ),
+                "content": system_prompt,
             },
             {
                 "role": "user",
@@ -77,7 +72,20 @@ async def main():
     parser.add_argument(
         "--concurrency", type=int, default=4, help="Number of requests in parallel"
     )
+    parser.add_argument(
+        "--system-prompt",
+        default=(
+            "Paraphrase each input text. Preserve its original meaning and emotional tone "
+            "(including sentiment and intensity). Return only a JSON object with a "
+            '"paraphrases" key containing an array of strings in the same order. '
+            "Do not add explanations."
+        ),
+        help="System prompt to use for paraphrasing",
+    )
+
     args = parser.parse_args()
+
+    system_prompt = args.system_prompt
 
     if args.batch_size < 1 or args.concurrency < 1:
         parser.error("--batch-size and --concurrency must be positive")
@@ -104,7 +112,7 @@ async def main():
         for start in range(0, len(rows), args.batch_size)
     ]
     client = AsyncOpenAI(
-        base_url="http://localhost:8080/v1",
+        base_url="http://localhost:8000/v1",
         api_key="EMPTY",
     )
     model = "google/gemma-4-31B-it"
@@ -112,7 +120,7 @@ async def main():
 
     async def limited_batch(number, texts):
         async with semaphore:
-            return await paraphrase_batch(client, model, texts, number)
+            return await paraphrase_batch(client, model, texts, number, system_prompt)
 
     results = await asyncio.gather(
         *(limited_batch(number, texts) for number, texts in batches)
