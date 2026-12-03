@@ -75,6 +75,7 @@ class LoraLM(L.LightningModule):
         self.model = get_peft_model(base_model, lora_config)
         self.model.print_trainable_parameters()
 
+
     # ---- helpers ---------------------------------------------------------- #
     @staticmethod
     def _unpack_batch(batch: dict) -> dict:
@@ -160,7 +161,14 @@ def parse_args():
     p.add_argument("--wandb_offline", action="store_true")
     return p.parse_args()
 
+def convert_dict_loader_to_tensor_loader(loader) -> DataLoader:
+    """Gets a loader created by create_dataloaders and converts it 
+    to a TensorDataset loader, that can be used by the LoRa script.
+    To convert the text, use the auto tokenizer from the model.
+    """
 
+    # ToDo
+    pass
 
 def main():
     args = parse_args()
@@ -242,23 +250,14 @@ class DictDataset(Dataset):
         return len(self.ids)
 
     def __getitem__(self, index):
-        input_ids = torch.as_tensor(self.ids[index]).long()
-        labels = torch.as_tensor(self.labels[index]).long()
-
-        if self.pad_token_id is not None:
-            attention_mask = (input_ids != self.pad_token_id).long()
-        else:
-            attention_mask = torch.ones_like(input_ids)
-
-        if self.mask_pad_in_labels:
-            labels = labels.clone()
-            labels[attention_mask == 0] = -100  # ignored by the loss
-
-        item = {"input_ids": input_ids, "attention_mask": attention_mask, "labels": labels}
-        if self.texts is not None:
-            item["texts"] = self.texts[index]  # collated into a list of strings
-        return item
-
+        """Returns the ids at index and the corresponding label.
+        
+        """
+        return {
+            "ids": self.ids[index],
+            "labels": self.labels[index],
+            "texts": self.texts[index] if self.texts is not None else None,
+        }
 
 def create_dataloaders(
     path_to_loader: str,
@@ -288,7 +287,17 @@ def create_dataloaders(
     )
 
 if __name__ == "__main__":
-    main()
+    path_to_loader = os.path.join("goemotions_glove_ids.pt")
+    train_loader, val_loader, test_loader, _ = create_dataloaders(path_to_loader)
+    print(type(train_loader))
+
+    for i, (x, y) in enumerate(train_loader):
+        print(f"Type of X: {type(x)}")
+        print(f"Type of Y: {type(y)}")
+        print(f"Shape of X: {x.size()}")#
+        print(f"Shape of y: {y.size()}")#
+        
+
 
 
 
