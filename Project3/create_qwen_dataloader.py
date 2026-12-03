@@ -206,7 +206,7 @@ class CreateDataLoaders:
 
 
 if __name__ == "__main__":
-    qwen_tokenizer = get_tokenizer()
+    qwen_tokenizer = get_tokenizer("Qwen/Qwen3.8-27B")
     dataset, emotions = my_load_dataset()
 
     my_dataloader_creator = CreateDataLoaders(
