@@ -40,6 +40,7 @@ import lightning as L
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchmetrics.classification import MulticlassF1Score
 import wandb
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
@@ -294,6 +295,11 @@ class LoraClassifier(L.LightningModule):
         hidden_size = config.hidden_size
         self.classifier = nn.Linear(hidden_size, num_classes)
 
+        self.train_f1 = MulticlassF1Score(num_classes=num_classes, average="macro")
+        self.val_f1 = MulticlassF1Score(num_classes=num_classes, average="macro")
+        self.test_f1 = MulticlassF1Score(num_classes=num_classes, average="macro")
+
+
     # ---- forward pass ----------------------------------------------------- #
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         """Returns logits of shape [batch, num_classes]."""
@@ -316,12 +322,23 @@ class LoraClassifier(L.LightningModule):
         logits = self(input_ids, attention_mask)
         loss = F.cross_entropy(logits, labels)     # softmax over the 27 classes + negative log-likelihood
         acc = (logits.argmax(dim=1) == labels).float().mean()
+        f1 = getattr(self, f"{stage}_f1")
+        preds = logits.argmax(dim=1)
+        f1.update(preds, labels)  # collects predictions; the score is computed at epoch end
+
+
+        
 
         on_step = stage == "train"  # log every step while training, once per epoch for val / test
         self.log(f"{stage}/loss", loss, prog_bar=True, on_step=on_step, on_epoch=True,
                  sync_dist=not on_step, batch_size=labels.size(0))
         self.log(f"{stage}/acc", acc, prog_bar=True, on_step=on_step, on_epoch=True,
                  sync_dist=not on_step, batch_size=labels.size(0))
+
+        # Pass the metric object itself: Lightning computes, syncs across GPUs and resets it per epoch.
+        self.log(f"{stage}/f1_macro", f1, prog_bar=True, on_step=False, on_epoch=True)
+
+        
         return loss
 
     def training_step(self, batch, batch_idx):
