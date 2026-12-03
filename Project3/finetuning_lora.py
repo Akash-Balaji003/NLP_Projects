@@ -316,18 +316,55 @@ class LoraClassifier(L.LightningModule):
         # Linear head -> one score per emotion. Cast to the head's dtype (backbone may run in bf16).
         return self.classifier(pooled.to(self.classifier.weight.dtype))
 
+    def spherical_loss(
+        self,
+        logits: torch.Tensor,
+        classifier_weight: torch.Tensor,
+        norm_weight: float = 0.3,
+        spread_weight: float = 0.2,
+    ) -> torch.Tensor:
+        """
+        logits:             (batch, num_classes)  — output of the classification head
+        classifier_weight:  (num_classes, hidden) — the head's weight matrix
+        norm_weight:        strength of the L1-norm-to-1 penalty
+        spread_weight:      strength of the spread penalty
+        """
+        # --- 1) L2 norm penalty: encourage ||logits||_1 = 1 per sample ---
+        l2_norm = logits.norm().sum(dim=1)                    # (batch,)
+        norm_loss = ((l2_norm - 1.0) ** 2).mean()
+
+        # --- 2) Spread penalty: push class weight vectors apart ---
+        # Normalize rows to unit L2 norm so we work with cosine similarities.
+        W = F.normalize(classifier_weight, p=2, dim=1)        # (C, hidden)
+        G = W @ W.T                                            # (C, C) cosine similarity matrix
+
+        C = G.size(0)
+        # Optimal pairwise cosine for C vectors uniformly spread in d >> C is -1/(C-1).
+        target = -1.0 / (C - 1)
+
+        # Mask out the diagonal (self-similarity is always 1, not informative).
+        mask = ~torch.eye(C, dtype=torch.bool, device=G.device)
+        spread_loss = ((G[mask] - target) ** 2).mean()
+
+        return norm_weight * norm_loss + spread_weight * spread_loss
+
+
     # ---- shared step for train / val / test ------------------------------ #
     def _step(self, batch, stage: str):
         input_ids, attention_mask, labels = batch  # the tuple from the TensorDataset
         logits = self(input_ids, attention_mask)
         loss = F.cross_entropy(logits, labels)     # softmax over the 27 classes + negative log-likelihood
+
+        cls_weight = self.model.base_model.model.score.weight  # (num_classes, hidden)
+
+        s_loss = self.spherical_loss(logits, cls_weight)
+        loss = loss + s_loss
+
+        
         acc = (logits.argmax(dim=1) == labels).float().mean()
         f1 = getattr(self, f"{stage}_f1")
         preds = logits.argmax(dim=1)
         f1.update(preds, labels)  # collects predictions; the score is computed at epoch end
-
-
-        
 
         on_step = stage == "train"  # log every step while training, once per epoch for val / test
         self.log(f"{stage}/loss", loss, prog_bar=True, on_step=on_step, on_epoch=True,
@@ -337,7 +374,7 @@ class LoraClassifier(L.LightningModule):
 
         # Pass the metric object itself: Lightning computes, syncs across GPUs and resets it per epoch.
         self.log(f"{stage}/f1_macro", f1, prog_bar=True, on_step=False, on_epoch=True)
-
+        self.log(f"{stage}/spread_loss", s_loss, on_step=False, on_epoch=True)
         
         return loss
 
