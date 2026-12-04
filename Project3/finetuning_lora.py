@@ -52,7 +52,7 @@ from transformers import BitsAndBytesConfig
 from dataset import my_load_dataset  # Project3/dataset.py, the same loader used to build the cache
 
 NUM_CLASSES = 27  # GoEmotions without "neutral"
-
+torch.set_float32_matmul_precision("medium")
 
 # --------------------------------------------------------------------------- #
 # 1) The OLD data loaders (GloVe ids), kept unchanged so we use exactly the old split
