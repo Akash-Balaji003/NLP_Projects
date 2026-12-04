@@ -36,3 +36,4 @@ Project2/wandb/
 *.log
 *.json
 /wandb
+/outputs
