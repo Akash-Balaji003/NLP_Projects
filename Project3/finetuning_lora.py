@@ -437,6 +437,9 @@ def parse_args():
     p.add_argument("--batch_size", type=int, default=8)
     p.add_argument("--num_workers", type=int, default=0)
     p.add_argument("--data_only", action="store_true", help="only build the loaders and print a batch")
+    p.add_argument("--resume_from", type=str, default=None,
+                    help="Path to a Lightning checkpoint to resume from")
+
     # LoRA
     p.add_argument("--lora_r", type=int, default=8)
     p.add_argument("--lora_alpha", type=int, default=16)
@@ -536,7 +539,11 @@ def main():
         log_every_n_steps=10,
 
     )
-    trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
+    if args.resume_from is None:
+        trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader,
+            ckpt_path=args.resume_from)
+    else:
+        trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
 
     # ---- test on the held-out split, using the best checkpoint ------------ #
     trainer.test(model, dataloaders=test_loader, ckpt_path="best")
