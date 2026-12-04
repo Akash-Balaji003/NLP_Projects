@@ -47,6 +47,7 @@ from lightning.pytorch.loggers import WandbLogger
 from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
+from transformers import BitsAndBytesConfig
 
 from dataset import my_load_dataset  # Project3/dataset.py, the same loader used to build the cache
 
@@ -257,10 +258,11 @@ class LoraClassifier(L.LightningModule):
         warmup_ratio: float = 0.06,
         torch_dtype: str = "bfloat16",
         gradient_checkpointing: bool = False,
+        spherical_loss: bool = False
     ):
         super().__init__()
         self.save_hyperparameters()  # stores all arguments in self.hparams (and logs them to W&B)
-
+        self.spherical_loss = spherical_loss
         dtype = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}[torch_dtype]
 
         # (a) Load the pretrained Qwen backbone. AutoModel loads the transformer WITHOUT the
@@ -348,6 +350,9 @@ class LoraClassifier(L.LightningModule):
 
         return norm_weight * norm_loss + spread_weight * spread_loss
 
+    def on_train_epoch_end(self):
+        # empty the cuda cache
+        torch.cuda.empty_cache()
 
     # ---- shared step for train / val / test ------------------------------ #
     def _step(self, batch, stage: str):
@@ -355,10 +360,11 @@ class LoraClassifier(L.LightningModule):
         logits = self(input_ids, attention_mask)
         loss = F.cross_entropy(logits, labels)     # softmax over the 27 classes + negative log-likelihood
 
-        cls_weight = self.model.base_model.model.score.weight  # (num_classes, hidden)
+        if self.spherical_loss:
+            cls_weight = self.model.base_model.model.score.weight  # (num_classes, hidden)
 
-        s_loss = self.spherical_loss(logits, cls_weight)
-        loss = loss + s_loss
+            s_loss = self.spherical_loss(logits, cls_weight)
+            loss = loss + s_loss
 
         
         acc = (logits.argmax(dim=1) == labels).float().mean()
@@ -440,6 +446,7 @@ def parse_args():
     p.add_argument("--warmup_ratio", type=float, default=0.06)
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--accumulate_grad_batches", type=int, default=1)
+    p.add_argument("--spherical_loss", type=bool, default=False)
     p.add_argument("--grad_clip", type=float, default=1.0)
     p.add_argument("--precision", default="bf16-mixed")
     p.add_argument("--dtype", default="bfloat16", choices=["float32", "bfloat16", "float16"],
@@ -526,6 +533,7 @@ def main():
         logger=wandb_logger,
         callbacks=callbacks,
         log_every_n_steps=10,
+
     )
     trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
 
