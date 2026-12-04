@@ -380,7 +380,8 @@ class LoraClassifier(L.LightningModule):
 
         # Pass the metric object itself: Lightning computes, syncs across GPUs and resets it per epoch.
         self.log(f"{stage}/f1_macro", f1, prog_bar=True, on_step=False, on_epoch=True)
-        self.log(f"{stage}/spread_loss", s_loss, on_step=False, on_epoch=True)
+        if self.spherical_loss:
+            self.log(f"{stage}/spread_loss", s_loss, on_step=False, on_epoch=True)
         
         return loss
 
